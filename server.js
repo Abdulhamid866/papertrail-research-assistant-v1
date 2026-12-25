@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const apiKey = process.env.OPENAI_API_KEY;
+const model = process.env.OPENAI_MODEL || "gpt-6-luna";
 const collections = new Map();
 
 if (!apiKey) throw new Error("OPENAI_API_KEY is required. Add it to .env.local.");
@@ -125,7 +126,7 @@ async function answerQuestion(req) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: "gpt-5-mini",
+      model,
       tools: [{ type: "file_search", vector_store_ids: [collection.vectorStoreId] }],
       include: ["file_search_call.results"],
       input: `You are a careful research assistant. Answer only from the uploaded paper. If it does not support an answer, say so plainly. Be concise, distinguish findings from interpretation, and cite the paper by filename when possible.\n\nQuestion: ${question.trim()}`,
