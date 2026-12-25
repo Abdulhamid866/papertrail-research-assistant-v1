@@ -16,13 +16,23 @@ function send(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
+// Messages made here are safe to show the visitor. Anything else stays in the server log.
+function safeError(message) {
+  const error = new Error(message);
+  error.safe = true;
+  return error;
+}
+
 async function openai(endpoint, options = {}) {
   const response = await fetch(`https://api.openai.com/v1${endpoint}`, {
     ...options,
     headers: { Authorization: `Bearer ${apiKey}`, ...(options.headers || {}) },
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error?.message || `OpenAI request failed (${response.status})`);
+  if (!response.ok) {
+    console.error(`OpenAI ${endpoint} failed (${response.status}):`, payload.error?.message || payload);
+    throw new Error("The AI service returned an error. Please try again.");
+  }
   return payload;
 }
 
@@ -32,7 +42,7 @@ function readBody(req) {
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 30 * 1024 * 1024) reject(new Error("Each upload must be smaller than 30 MB."));
+      if (size > 30 * 1024 * 1024) reject(safeError("Each upload must be smaller than 30 MB."));
       else chunks.push(chunk);
     });
     req.on("end", () => resolve(Buffer.concat(chunks)));
@@ -42,7 +52,7 @@ function readBody(req) {
 
 function parseMultipart(buffer, contentType) {
   const match = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
-  if (!match) throw new Error("Missing upload boundary.");
+  if (!match) throw safeError("Missing upload boundary.");
   const boundary = Buffer.from(`--${match[1] || match[2]}`);
   const parts = [];
   let cursor = buffer.indexOf(boundary) + boundary.length + 2;
@@ -67,17 +77,20 @@ async function waitUntilIndexed(vectorStoreId, fileId) {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const item = await openai(`/vector_stores/${vectorStoreId}/files/${fileId}`);
     if (item.status === "completed") return;
-    if (["failed", "cancelled"].includes(item.status)) throw new Error(item.last_error?.message || "This PDF could not be indexed.");
+    if (["failed", "cancelled"].includes(item.status)) {
+      console.error(`Indexing failed for ${fileId}:`, item.last_error?.message || item.status);
+      throw safeError("This PDF could not be indexed.");
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  throw new Error("Indexing is taking longer than expected. Please try again shortly.");
+  throw safeError("Indexing is taking longer than expected. Please try again shortly.");
 }
 
 async function uploadPaper(req) {
   const raw = await readBody(req);
   const filePart = parseMultipart(raw, req.headers["content-type"] || "").find((part) => part.name === "paper");
-  if (!filePart?.filename || !filePart.body.length) throw new Error("Choose a PDF to upload.");
-  if (!/\.pdf$/i.test(filePart.filename)) throw new Error("Only PDF papers are supported.");
+  if (!filePart?.filename || !filePart.body.length) throw safeError("Choose a PDF to upload.");
+  if (!/\.pdf$/i.test(filePart.filename)) throw safeError("Only PDF papers are supported.");
 
   const form = new FormData();
   form.append("purpose", "assistants");
@@ -100,28 +113,59 @@ async function uploadPaper(req) {
   return { id, name: filePart.filename };
 }
 
-function citationsFrom(response) {
+// The REST response has no output_text field; the text sits in the message items.
+function answerText(response) {
+  const parts = [];
+  for (const item of response.output || []) {
+    if (item.type !== "message") continue;
+    for (const content of item.content || []) {
+      if (content.type === "output_text" && content.text) parts.push(content.text);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function passageText(text, limit = 320) {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  return flat.length > limit ? `${flat.slice(0, limit).trimEnd()}…` : flat;
+}
+
+// The passages the search returned are what the answer was built from, so they are shown as the source.
+function citationsFrom(response, paperName) {
+  const sources = [];
   const seen = new Set();
-  const citations = [];
+  for (const item of response.output || []) {
+    if (item.type !== "file_search_call") continue;
+    for (const result of item.results || []) {
+      const quote = passageText(result.text);
+      if (!quote || seen.has(quote)) continue;
+      seen.add(quote);
+      sources.push({ fileName: result.filename || paperName || "Uploaded paper", quote });
+      if (sources.length === 4) return sources;
+    }
+  }
+  if (sources.length) return sources;
+  const names = new Set();
   for (const item of response.output || []) {
     for (const content of item.content || []) {
       for (const annotation of content.annotations || []) {
         const fileName = annotation.filename || annotation.file_citation?.filename;
-        if (fileName && !seen.has(fileName)) {
-          seen.add(fileName);
-          citations.push({ fileName, quote: annotation.text || "Source from uploaded paper" });
+        if (fileName && !names.has(fileName)) {
+          names.add(fileName);
+          sources.push({ fileName, quote: "" });
         }
       }
     }
   }
-  return citations;
+  return sources;
 }
 
 async function answerQuestion(req) {
   const { collectionId, question } = JSON.parse((await readBody(req)).toString("utf8"));
   const collection = collections.get(collectionId);
-  if (!collection) throw new Error("Your paper session expired. Upload the PDF again.");
-  if (!question?.trim()) throw new Error("Ask a question about the paper.");
+  if (!collection) throw safeError("Your paper session expired. Upload the PDF again.");
+  if (!question?.trim()) throw safeError("Ask a question about the paper.");
   const response = await openai("/responses", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -129,10 +173,11 @@ async function answerQuestion(req) {
       model,
       tools: [{ type: "file_search", vector_store_ids: [collection.vectorStoreId] }],
       include: ["file_search_call.results"],
-      input: `You are a careful research assistant. Answer only from the uploaded paper. If it does not support an answer, say so plainly. Be concise, distinguish findings from interpretation, and cite the paper by filename when possible.\n\nQuestion: ${question.trim()}`,
+      input: `You are a careful research assistant. Answer only from the uploaded paper. If it does not support an answer, say so plainly. Be concise, distinguish findings from interpretation, and write plain prose without markdown formatting.\n\nQuestion: ${question.trim()}`,
     }),
   });
-  return { answer: response.output_text || "I couldn't generate an answer from this paper.", citations: citationsFrom(response) };
+  const answer = answerText(response);
+  return { answer: answer || "I couldn't generate an answer from this paper.", citations: citationsFrom(response, collection.name) };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -145,7 +190,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && req.url === "/api/ask") return send(res, 200, await answerQuestion(req));
     send(res, 404, { error: "Not found" });
   } catch (error) {
-    send(res, 400, { error: error.message || "Something went wrong." });
+    if (!error.safe) console.error(error);
+    send(res, 400, { error: error.safe ? error.message : "Something went wrong. Please try again." });
   }
 });
 

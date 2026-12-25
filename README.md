@@ -9,7 +9,7 @@ A local PDF research assistant: upload one paper, ask questions about it, and ge
 - Serves one page with a drop zone for a PDF.
 - Uploads the file to OpenAI Files and creates a vector store for it, one per upload.
 - Waits for the paper to be indexed, then answers questions with the Responses API and the `file_search` tool scoped to that vector store.
-- Returns the answer plus the filename it came from.
+- Returns the answer plus the passages it drew on, with the filename.
 - The vector store expires a day after it was last used.
 
 The backend is plain Node with the built-in `http` module. No framework, no dependencies. The front end is a single `index.html`.
@@ -66,7 +66,7 @@ The model is read from one place, so when OpenAI retires one you change the env 
 
 ## What this does not do yet
 
-- **Citations are filename only.** An answer comes back with the name of the paper, not the passage, the page or the line. The request already asks OpenAI for the retrieved chunks (`include: ["file_search_call.results"]`), but the code does not use them yet, so the quote field never fills in.
+- **Sources are the retrieved passages, not per-sentence citations.** Under an answer you see up to four chunks that the search returned, with the filename. They are what the answer was built from, but they are not tied to individual sentences, and there are no page or line numbers.
 - **Indexing gives up after 30 seconds.** A large paper can still be indexing when the request times out. Small and medium PDFs are fine.
 - **No conversation memory.** Each question is answered on its own, so a follow-up like "and the second experiment?" has no context.
 - **Nothing is cleaned up.** Uploaded files and vector stores stay on the OpenAI account.
