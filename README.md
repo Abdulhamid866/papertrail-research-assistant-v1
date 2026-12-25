@@ -9,7 +9,7 @@ A local PDF research assistant: upload one paper, ask questions about it, and ge
 - Serves one page with a drop zone for a PDF.
 - Uploads the file to OpenAI Files and creates a vector store for it, one per upload.
 - Waits for the paper to be indexed, then answers questions with the Responses API and the `file_search` tool scoped to that vector store.
-- Returns the answer plus the passages it drew on, with the filename.
+- Returns the answer plus the passages the search returned, with the filename.
 - The vector store expires a day after it was last used.
 
 The backend is plain Node with the built-in `http` module. No framework, no dependencies. The front end is a single `index.html`.
@@ -55,12 +55,12 @@ Create one at https://platform.openai.com/api-keys. A session with a handful of 
 | `OPENAI_MODEL` | `gpt-6-luna` | Model used to answer questions |
 | `PORT` | `3000` | Port the server listens on |
 
-The model is read from one place, so when OpenAI retires one you change the env var instead of the code. `gpt-6-luna` is the cheapest model that supports file search on the Responses API. `gpt-5.4-mini` is a stronger one if answers feel thin.
+The model is read from one place, so when OpenAI retires one you change the env var instead of the code. `gpt-6-luna` is the cheapest model that supports file search on the Responses API. `gpt-5.4-mini` is a stronger one if answers feel thin, but it needs API credits on the account.
 
 ## Limits
 
 - One PDF per session. "Replace" starts a new one.
-- 30 MB per file.
+- About 30 MB per file.
 - The index expires a day after last use. After that, upload the paper again.
 - Runs locally only. There is no hosted demo.
 
