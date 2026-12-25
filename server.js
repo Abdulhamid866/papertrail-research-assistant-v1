@@ -23,6 +23,20 @@ function safeError(message) {
   return error;
 }
 
+// A rate limit and an empty account need different advice, so they get different messages.
+function limitMessage(status, detail) {
+  if (/no credits remaining|insufficient_quota|exceeded your current quota|billing hard limit/i.test(detail)) {
+    return "The OpenAI account behind this app has no credits left. Check the account billing, then try again.";
+  }
+  if (status === 401 || status === 403 || /invalid api key|incorrect api key|unauthorized/i.test(detail)) {
+    return "The API key was rejected. Check OPENAI_API_KEY in .env.local.";
+  }
+  if (status === 429 || /rate limit|too many requests/i.test(detail)) {
+    return "Too many requests right now. Wait a minute, then try again.";
+  }
+  return "The AI service returned an error. Please try again.";
+}
+
 async function openai(endpoint, options = {}) {
   const response = await fetch(`https://api.openai.com/v1${endpoint}`, {
     ...options,
@@ -30,8 +44,9 @@ async function openai(endpoint, options = {}) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    console.error(`OpenAI ${endpoint} failed (${response.status}):`, payload.error?.message || payload);
-    throw new Error("The AI service returned an error. Please try again.");
+    const detail = payload.error?.message || `HTTP ${response.status}`;
+    console.error(`OpenAI ${endpoint} failed (${response.status}):`, detail);
+    throw safeError(limitMessage(response.status, detail));
   }
   return payload;
 }
@@ -171,7 +186,8 @@ async function answerQuestion(req) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      tools: [{ type: "file_search", vector_store_ids: [collection.vectorStoreId] }],
+      max_output_tokens: 600,
+      tools: [{ type: "file_search", vector_store_ids: [collection.vectorStoreId], max_num_results: 5 }],
       include: ["file_search_call.results"],
       input: `You are a careful research assistant. Answer only from the uploaded paper. If it does not support an answer, say so plainly. Be concise, distinguish findings from interpretation, and write plain prose without markdown formatting.\n\nQuestion: ${question.trim()}`,
     }),
